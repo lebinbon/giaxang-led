@@ -1,85 +1,75 @@
-const axios = require('axios');
+// GIÁ XĂNG DẦU LÊN BẢNG LED (sửa 28/12/2026) — Node 20, không cần cài gói nào.
+// Trang LED tự hỏi giá thẳng từ Petrolimex 3 phút 1 lần, không cần ai gõ tay. File này chỉ in sẵn giá mới vào trang
+// để lúc LED mới bật hoặc chưa hỏi được thì vẫn có giá đúng. Nguồn: bảng giá trên laocai.petrolimex.com.vn; hụt thì lấy webgia.com.
 const fs = require('fs');
-const cheerio = require('cheerio');
 
-// Hàm format giá: 25570 -> 25.570
-function formatPrice(price) {
-    if (!price || price === "" || price === "0" || price === "00.000") return "0";
-    let num = price.toString().replace(/\D/g, '');
-    if (num.length <= 3) return num;
-    return num.slice(0, -3) + '.' + num.slice(-3);
+const HOI = { FilterBy: { And: [{ SystemID: { Equals: '6783dc1271ff449e95b74a9520964169' } }, { RepositoryID: { Equals: 'a95451e23b474fe5886bfb7cf843f53c' } }, { RepositoryEntityID: { Equals: '3801378fe1e045b1afa10de7c5776124' } }, { Status: { Equals: 'Published' } }] }, SortBy: { LastModified: 'Descending' }, Pagination: { TotalRecords: -1, TotalPages: 0, PageSize: 0, PageNumber: 0 } };
+const PLX = 'https://portals.petrolimex.com.vn/~apis/portals/cms.item/search?x-request=' + Buffer.from(JSON.stringify(HOI)).toString('base64url');
+const WEB = 'https://webgia.com/gia-xang-dau/petrolimex/';
+
+// Mỗi bảng LED lấy vùng nào, xăng loại nào: V1 vùng 1, V3 Lào Cai vùng 2. V2 có cơ chế giá riêng nên file này không đụng tới.
+const BANG = {
+    v1: { vung: 1, hang: ['Xăng E10 RON 95-III', 'DO 0,001S-V', 'DO 0,05S-II'] },
+    v3: { vung: 2, hang: ['Xăng E10 RON 95-III', 'DO 0,001S-V', 'DO 0,05S-II'] }
+};
+const viet = (n) => String(n).replace(/(\d+)(\d{3})$/, '$1.$2');   // 25570 -> 25.570
+const nhan = (t) => t.replace(/^DO /, 'DẦU DO ').toUpperCase();
+
+// ----- Phần này chạy cả ở đây lẫn trong trang LED nên viết kiểu cũ cho đầu LED đời cũ -----
+/** Dữ liệu Petrolimex -> { gia: [giá từng mặt hàng], ap: mốc áp dụng }; thiếu hàng hoặc giá vô lý thì null */
+function docPlx(j, vung, hang) {
+    var ds = (j && j.Objects) || [], gia = [], luc = 0, i, k, o, a, b, d, p;
+    for (i = 0; i < hang.length; i++) {
+        for (k = 0, o = null; k < ds.length; k++) if (String(ds[k].Title).replace(/\s+/g, ' ').replace(/^\s|\s$/g, '') === hang[i]) o = ds[k];
+        if (!o) return null;
+        a = Number(o.Zone1Price); b = Number(o.Zone2Price); if (!(a >= 8000 && a <= 60000 && b >= a && b <= a * 1.1)) return null;
+        gia.push(vung === 2 ? b : a);
+    }
+    for (k = 0; k < ds.length; k++) luc = Math.max(luc, Date.parse(ds[k].LastModified) || 0);
+    if (!luc) return null;
+    // Petrolimex nhập giá mới trước giờ áp dụng vài phút (24/12: nhập 14:54-14:57, áp dụng 15:00). Tính giờ áp dụng như trang của họ,
+    // và chờ 6 phút sau lần sửa cuối để không lấy phải bảng đang nhập dở
+    d = new Date(luc); p = d.getUTCMinutes(); d.setUTCSeconds(0, 0); d.setUTCMinutes(p > 50 ? 60 : Math.floor(p / 15) * 15);
+    return { gia: gia, ap: Math.max(d.getTime(), luc + 360000), luc: luc };
+}
+function chayLed(PLX, vung, hang, docPlx) {
+    var thay = {}, o = document.querySelectorAll('.v');
+    function hien(gia) { for (var i = 0; i < o.length; i++) o[i].innerHTML = String(gia[i]).replace(/(\d+)(\d{3})$/, '$1.$2'); }
+    function hoi() {
+        try {
+            var x = new XMLHttpRequest(); x.open('GET', PLX, true); x.timeout = 20000;
+            x.onload = function () {
+                try {
+                    if (x.status !== 200) return; var r = docPlx(JSON.parse(x.responseText), vung, hang), nay = new Date().getTime(); if (!r) return;
+                    if (!thay[r.luc]) thay[r.luc] = nay;
+                    // tới giờ áp dụng thì đổi; đồng hồ đầu LED chạy sai thì cùng lắm 20 phút sau khi thấy giá mới cũng đổi
+                    if (nay >= r.ap || nay < r.luc - 864e5 || nay - thay[r.luc] > 12e5) hien(r.gia);
+                } catch (e) { }
+            };
+            x.send();
+        } catch (e) { }   // mất mạng: giữ nguyên giá đang hiện
+    }
+    hoi(); setInterval(hoi, 180000);
+}
+// ----- Hết phần dùng chung -----
+
+/** Bảng giá webgia -> cùng dạng với Petrolimex. webgia ghi "mức 5" thay cho "-V" */
+function docWeb(html, nay) {
+    const LM = { 5: 'V', 3: 'III', 2: 'II' }, Objects = [];
+    for (const [, tr] of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+        const c = [...tr.matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)].map(x => x[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
+        if (c.length === 3 && /^\d{2}\.\d{3}$/.test(c[1])) Objects.push({ Title: c[0].normalize('NFC').replace(/^Dầu DO/, 'DO').replace(/ mức (\d)$/i, (_, n) => '-' + LM[n]), Zone1Price: +c[1].replace('.', ''), Zone2Price: +c[2].replace('.', ''), LastModified: new Date(nay - 36e5).toISOString() });
+    }
+    return { Objects };
 }
 
-async function updatePrice() {
-    try {
-        console.log("🚀 Khởi động logic cập nhật Vùng 1...");
-
-        let v1 = { p95: "0", do001: "0", do05: "0" }; // V1: E10 RON 95-III
-
-        // --- BƯỚC 1: LẤY DỮ LIỆU TỪ APPSHEET ---
-        try {
-            const csvUrl = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRsyRFDGG8UiJcYfGgx24Du24cFSiwexQ1BoYpuVaPW4QKfnZ3o5-SMCTp5tKsRGxvlPRih5gY90Pki/pub?gid=0&single=true&output=csv';
-            const resCsv = await axios.get(csvUrl + '&t=' + Date.now());
-            const rows = resCsv.data.split('\n');
-
-            rows.forEach(row => {
-                const cells = row.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/);
-                if (cells.length >= 2) {
-                    const name = cells[0].toUpperCase().trim();
-                    const price = formatPrice(cells[1].replace(/"/g, '').trim());
-                    if (price === "0") return;
-
-                    if (name.includes('V1')) {
-                        if (name.includes('95')) v1.p95 = price;
-                        if (name.includes('0,001')) v1.do001 = price;
-                        if (name.includes('0,05')) v1.do05 = price;
-                    }
-                }
-            });
-            console.log("✅ Đã kiểm tra xong AppSheet cho Vùng 1.");
-        } catch (e) { console.log("Lỗi đọc Sheets"); }
-
-        // --- BƯỚC 2: KIỂM TRA WEB GIA ---
-        try {
-            const resWeb = await axios.get('https://webgia.com/gia-xang-dau/petrolimex/', { headers: { 'User-Agent': 'Mozilla/5.0' } });
-            const $ = cheerio.load(resWeb.data);
-            $('tr').each((i, el) => {
-                const row = $(el).text().toUpperCase();
-                const m = $(el).text().match(/(\d{2}\.\d{3})/g);
-                if (m && m.length >= 2) {
-                    // Lấy giá E10 RON 95-III cho V1
-                    if (row.includes('E10 RON 95-III')) { 
-                        if (v1.p95 === "0") v1.p95 = m[0]; 
-                    }
-                    if (row.includes('0,001S-V')) { 
-                        if (v1.do001 === "0") v1.do001 = m[0]; 
-                    }
-                    if (row.includes('0,05S-II')) { 
-                        if (v1.do05 === "0") v1.do05 = m[0]; 
-                    }
-                }
-            });
-            console.log("✅ Đã lấy dữ liệu dự phòng từ Webgia cho Vùng 1.");
-        } catch (e) { console.log("Lỗi Webgia"); }
-
-        // --- BƯỚC 3: XUẤT FILE HTML CHO VÙNG 1 ---
-        const finalPrice = (p) => ({
-            p95: p.p95 === "0" ? "00.000" : p.p95,
-            do001: p.do001 === "0" ? "00.000" : p.do001,
-            do05: p.do05 === "0" ? "00.000" : p.do05
-        });
-
-        const drawV1 = (p, labelXang) => {
-            const fp = finalPrice(p);
-            return `<!DOCTYPE html><html><head><meta charset='utf-8'><style>
-                body {
-                    margin: 0; background: transparent; color: #FFD700;
-                    font-family: "Arial Narrow", Arial, sans-serif;
-                    font-size: 21px; font-weight: bold; overflow: hidden; /* Đã co nhẹ font từ 24px xuống 21px để hết tràn chữ */
+const CSS =   // hai bảng LED cùng kích cỡ
+    `font-size: 21px;
+                    font-weight: bold; overflow: hidden;
                     display: flex; align-items: center; justify-content: center;
                     height: 100vh; text-shadow: 1px 1px 2px #000;
                 }
-                .container { display: flex; flex-direction: row; align-items: center; white-space: nowrap; gap: 7px; } /* Thu hẹp khoảng cách gap từ 10px xuống 7px */
+                .container { display: flex; flex-direction: row; align-items: center; white-space: nowrap; gap: 7px; }
                 .l { color: #FFFFFF; }
                 .v { color: #00FF00; margin-left: 4px; }
                 .s { color: #FFFFFF; opacity: 0.6; }
@@ -87,24 +77,45 @@ async function updatePrice() {
                     body { font-size: 13px; }
                     .container { gap: 5px; }
                     .s { margin: 0 2px; }
-                }
+                }`;
+function ve(v, gia) {
+    const { vung, hang } = BANG[v];
+    return `<!DOCTYPE html><html><head><meta charset='utf-8'><style>
+                body {
+                    margin: 0; background: transparent; color: #FFD700;
+                    font-family: "Arial Narrow", Arial, sans-serif;
+                    ${CSS}
             </style></head>
             <body>
                 <div class="container">
                     <span class="l">GIÁ BÁN LẺ (Đ/L):</span>
-                    <span>${labelXang}:<span class="v">${fp.p95}</span></span>
-                    <span class="s">|</span>
-                    <span>DẦU DO 0,001S-V:<span class="v">${fp.do001}</span></span>
-                    <span class="s">|</span>
-                    <span>DẦU DO 0,05S-II:<span class="v">${fp.do05}</span></span>
+${hang.map((t, i) => `                    <span>${nhan(t)}:<span class="v">${viet(gia[i])}</span></span>`).join('\n                    <span class="s">|</span>\n')}
                 </div>
-            </body></html>`;
-        };
-
-        // Chỉ ghi đè file giaxang_v1.html
-        fs.writeFileSync('giaxang_v1.html', drawV1(v1, 'XĂNG E10 RON 95-III'));
-        
-        console.log("🚀 ĐÃ CẬP NHẬT THÀNH CÔNG CHO giaxang_v1.html !");
-    } catch (e) { console.error(e.message); }
+                <script>
+${docPlx}
+${chayLed}
+chayLed(${JSON.stringify(PLX)}, ${vung}, ${JSON.stringify(hang)}, docPlx);
+                </script>
+            </body></html>
+`;
 }
-updatePrice();
+
+async function tai(url, kieu) {
+    for (let lan = 1; ; lan++) {
+        try { const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r[kieu](); }
+        catch (e) { if (lan >= 3) throw e; await new Promise(x => setTimeout(x, 3000 * lan)); }
+    }
+}
+async function main() {
+    const nay = Date.now(), doc = (j) => { const r = {}; for (const [v, b] of Object.entries(BANG)) { r[v] = docPlx(j, b.vung, b.hang); if (!r[v]) throw new Error('thiếu mặt hàng hoặc giá vô lý'); } return r; };
+    let r = null, nguon = '';
+    try { r = doc(await tai(PLX, 'json')); nguon = 'Petrolimex'; } catch (e) { console.log('⚠️ Petrolimex:', e.message); }
+    if (!r) { r = doc(docWeb(await tai(WEB, 'text'), nay)); nguon = 'webgia'; }   // cả hai đều hụt thì dừng, giữ nguyên trang cũ, GitHub gửi email báo lỗi
+    if (nay < r.v1.ap) { console.log('Giá mới chưa tới giờ áp dụng, lần chạy sau sẽ lấy'); return; }
+    const gia = Object.fromEntries(Object.entries(r).map(([v, x]) => [v, x.gia]));
+    for (const v of Object.keys(BANG)) { fs.writeFileSync(`giaxang_${v}.html`, ve(v, gia[v])); console.log(`🚀 ${v} (${nguon}): ${gia[v].map(viet).join(' | ')}`); }
+    // ghi ngày để mỗi ngày kho có 1 lần cập nhật: 60 ngày không có gì mới thì GitHub tự tắt lịch chạy
+    fs.writeFileSync('price.json', JSON.stringify({ ngay: new Date(nay + 7 * 36e5).toISOString().slice(0, 10), nguon, gia }, null, 2) + '\n');
+}
+if (require.main === module) main().catch(e => { console.error('❌', e.message); process.exitCode = 1; });
+module.exports = { docPlx, docWeb, ve, BANG };

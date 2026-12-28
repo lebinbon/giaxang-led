@@ -2,26 +2,65 @@
                 body {
                     margin: 0; background: transparent; color: #FFD700;
                     font-family: "Arial Narrow", Arial, sans-serif;
-                    font-size: clamp(14px, 2.6vw, 36px); /* Tăng scale to hơn, tận dụng tối đa không gian màn LED */
+                    font-size: 21px;
                     font-weight: bold; overflow: hidden;
                     display: flex; align-items: center; justify-content: center;
                     height: 100vh; text-shadow: 1px 1px 2px #000;
                 }
-                .container { 
-                    display: flex; flex-direction: row; align-items: center; 
-                    white-space: nowrap; gap: 0.6vw; width: 100%; justify-content: center; 
-                }
+                .container { display: flex; flex-direction: row; align-items: center; white-space: nowrap; gap: 7px; }
                 .l { color: #FFFFFF; }
-                .v { color: #00FF00; margin-left: 0.2vw; }
-                .s { color: #FFFFFF; opacity: 0.6; margin: 0 0.2vw; }
+                .v { color: #00FF00; margin-left: 4px; }
+                .s { color: #FFFFFF; opacity: 0.6; }
+                @media (max-width: 700px) {
+                    body { font-size: 13px; }
+                    .container { gap: 5px; }
+                    .s { margin: 0 2px; }
+                }
             </style></head>
             <body>
                 <div class="container">
                     <span class="l">GIÁ BÁN LẺ (Đ/L):</span>
-                    <span>XĂNG E10 RON 95-V:<span class="v">24.250</span></span>
+                    <span>XĂNG E10 RON 95-III:<span class="v">19.000</span></span>
                     <span class="s">|</span>
-                    <span>DẦU DO 0,001S-V:<span class="v">29.720</span></span>
+                    <span>DẦU DO 0,001S-V:<span class="v">24.930</span></span>
                     <span class="s">|</span>
-                    <span>DẦU DO 0,05S-II:<span class="v">27.620</span></span>
+                    <span>DẦU DO 0,05S-II:<span class="v">22.790</span></span>
                 </div>
+                <script>
+function docPlx(j, vung, hang) {
+    var ds = (j && j.Objects) || [], gia = [], luc = 0, i, k, o, a, b, d, p;
+    for (i = 0; i < hang.length; i++) {
+        for (k = 0, o = null; k < ds.length; k++) if (String(ds[k].Title).replace(/\s+/g, ' ').replace(/^\s|\s$/g, '') === hang[i]) o = ds[k];
+        if (!o) return null;
+        a = Number(o.Zone1Price); b = Number(o.Zone2Price); if (!(a >= 8000 && a <= 60000 && b >= a && b <= a * 1.1)) return null;
+        gia.push(vung === 2 ? b : a);
+    }
+    for (k = 0; k < ds.length; k++) luc = Math.max(luc, Date.parse(ds[k].LastModified) || 0);
+    if (!luc) return null;
+    // Petrolimex nhập giá mới trước giờ áp dụng vài phút (24/12: nhập 14:54-14:57, áp dụng 15:00). Tính giờ áp dụng như trang của họ,
+    // và chờ 6 phút sau lần sửa cuối để không lấy phải bảng đang nhập dở
+    d = new Date(luc); p = d.getUTCMinutes(); d.setUTCSeconds(0, 0); d.setUTCMinutes(p > 50 ? 60 : Math.floor(p / 15) * 15);
+    return { gia: gia, ap: Math.max(d.getTime(), luc + 360000), luc: luc };
+}
+function chayLed(PLX, vung, hang, docPlx) {
+    var thay = {}, o = document.querySelectorAll('.v');
+    function hien(gia) { for (var i = 0; i < o.length; i++) o[i].innerHTML = String(gia[i]).replace(/(\d+)(\d{3})$/, '$1.$2'); }
+    function hoi() {
+        try {
+            var x = new XMLHttpRequest(); x.open('GET', PLX, true); x.timeout = 20000;
+            x.onload = function () {
+                try {
+                    if (x.status !== 200) return; var r = docPlx(JSON.parse(x.responseText), vung, hang), nay = new Date().getTime(); if (!r) return;
+                    if (!thay[r.luc]) thay[r.luc] = nay;
+                    // tới giờ áp dụng thì đổi; đồng hồ đầu LED chạy sai thì cùng lắm 20 phút sau khi thấy giá mới cũng đổi
+                    if (nay >= r.ap || nay < r.luc - 864e5 || nay - thay[r.luc] > 12e5) hien(r.gia);
+                } catch (e) { }
+            };
+            x.send();
+        } catch (e) { }   // mất mạng: giữ nguyên giá đang hiện
+    }
+    hoi(); setInterval(hoi, 180000);
+}
+chayLed("https://portals.petrolimex.com.vn/~apis/portals/cms.item/search?x-request=eyJGaWx0ZXJCeSI6eyJBbmQiOlt7IlN5c3RlbUlEIjp7IkVxdWFscyI6IjY3ODNkYzEyNzFmZjQ0OWU5NWI3NGE5NTIwOTY0MTY5In19LHsiUmVwb3NpdG9yeUlEIjp7IkVxdWFscyI6ImE5NTQ1MWUyM2I0NzRmZTU4ODZiZmI3Y2Y4NDNmNTNjIn19LHsiUmVwb3NpdG9yeUVudGl0eUlEIjp7IkVxdWFscyI6IjM4MDEzNzhmZTFlMDQ1YjFhZmExMGRlN2M1Nzc2MTI0In19LHsiU3RhdHVzIjp7IkVxdWFscyI6IlB1Ymxpc2hlZCJ9fV19LCJTb3J0QnkiOnsiTGFzdE1vZGlmaWVkIjoiRGVzY2VuZGluZyJ9LCJQYWdpbmF0aW9uIjp7IlRvdGFsUmVjb3JkcyI6LTEsIlRvdGFsUGFnZXMiOjAsIlBhZ2VTaXplIjowLCJQYWdlTnVtYmVyIjowfX0", 2, ["Xăng E10 RON 95-III","DO 0,001S-V","DO 0,05S-II"], docPlx);
+                </script>
             </body></html>

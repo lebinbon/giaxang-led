@@ -1,34 +1,38 @@
 name: Update Fuel Price
 
 on:
-  schedule:
-    - cron: '*/10 * * * *' # Tự động chạy mỗi 10 phút
-  workflow_dispatch:      # Nút bấm chạy bằng tay để kiểm tra ngay
+  schedule:              # giờ quốc tế = giờ Việt Nam trừ 7: 7h, 11h, 15h, 16h, 17h, 21h
+    - cron: '17 0,4,8,9,10,14 * * *'
+  workflow_dispatch:     # nút bấm chạy bằng tay
+  push:
+    paths: [update_price.js, .github/workflows/update.yml]
 
 permissions:
-  contents: write         # Cấp quyền ghi để cập nhật giá xăng
+  contents: write
+
+concurrency:
+  group: gia-xang
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Install dependencies
-        run: npm install axios cheerio
-
-      - name: Run Scraper
+      - name: Lấy giá
         run: node update_price.js
 
-      - name: Commit and Push
+      - name: Lưu lên GitHub
         run: |
-          git config --global user.name "lebinbon"
-          git config --global user.email "lebinbon@users.noreply.github.com"
-          git add giaxang_v1.html giaxang_v2.html giaxang_v3.html
-          git commit -m "Cập nhật giá V1-V2-V3" || exit 0
-          git push origin main --force
+          git config user.name "lebinbon"
+          git config user.email "lebinbon@users.noreply.github.com"
+          git add giaxang_v1.html giaxang_v3.html price.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Cập nhật giá V1-V3"
+          git pull --rebase origin main
+          git push origin HEAD:main
